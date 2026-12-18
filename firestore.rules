@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function onlyChanges(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    match /users/{uid} {
+      // Profile (CV + preferences). Server sets companiesSeeded.
+      allow read, create, update, delete: if isOwner(uid);
+
+      // Jobs (evaluations + pitches): written by the server; owners track them.
+      match /evaluations/{evalId} {
+        allow read, delete: if isOwner(uid);
+        allow update: if isOwner(uid) && onlyChanges(['status', 'notes', 'updatedAt', 'statusChangedAt', 'followups']);
+        allow create: if false;
+
+        // AI drafts per job (CV, cover letter, prep pack…): server-written.
+        match /artifacts/{task} {
+          allow read, delete: if isOwner(uid);
+          allow write: if false;
+        }
+      }
+
+      // Scanner inbox: server-written; owners dismiss.
+      match /inbox/{itemId} {
+        allow read, delete: if isOwner(uid);
+        allow update: if isOwner(uid) && onlyChanges(['status']) && request.resource.data.status == 'dismissed';
+        allow create: if false;
+      }
+
+      // Companies to scan: owner-managed, must point at a supported public board.
+      match /companies/{companyId} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.ats in ['greenhouse', 'ashby', 'lever', 'workable', 'smartrecruiters', 'recruitee']
+          && request.resource.data.board is string && request.resource.data.board.size() < 100
+          && request.resource.data.name is string && request.resource.data.name.size() < 200;
+        allow update: if isOwner(uid) && onlyChanges(['enabled']);
+      }
+
+      // STAR story bank: owner-managed.
+      match /stories/{storyId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      // Learn insights + scan summaries + usage counters: server-written.
+      match /insights/{task} { allow read: if isOwner(uid); allow write: if false; }
+      match /meta/{docId} { allow read: if isOwner(uid); allow write: if false; }
+      match /usage/{day} { allow read: if isOwner(uid); allow write: if false; }
+    }
+
+    // Product analytics for Lean UX hypotheses: users can append their own events only.
+    match /events/{eventId} {
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.type is string
+        && request.resource.data.keys().hasOnly(['uid', 'type', 'props', 'at']);
+      allow read, update, delete: if false;
+    }
+  }
+}
